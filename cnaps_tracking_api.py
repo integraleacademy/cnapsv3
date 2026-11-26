@@ -22,6 +22,18 @@ def normalized_name(value):
     return "".join(char for char in value if char.isalnum())
 
 
+def normalized_nub(value):
+    """Read a complete identifier without interpreting digits embedded in a note."""
+    text = str(value or "").strip()
+    match = re.fullmatch(r"(?:NUB\s*[:=-]?\s*)?([0-9](?:[\s-]*[0-9]){6})", text, re.I)
+    if match:
+        return re.sub(r"\D", "", match[1])
+    compact = re.sub(r"[\s-]", "", text).upper()
+    if re.fullmatch(r"(?:PRE|CAR)(?:[0-9]{3})?[0-9]{19}|[0-9]{11}(?:PRE|CAR)[A-Z0-9]{2}[0-9]{7}", compact):
+        return compact[-7:]
+    return ""
+
+
 def tracking_record(row):
     """Expose only tracking and matching fields, never account or document data."""
     result = {}
@@ -35,13 +47,7 @@ def tracking_record(row):
             value = value.strip()[:512]
         result[field] = value
 
-    # The legacy database stores the NUB in dossiers.commentaire. Do not expose
-    # arbitrary comments (e.g. "Dossier reçu via formulaire public") as a NUB.
-    match = re.fullmatch(
-        r"(?:NUB\s*[:=-]?\s*)?(\d(?:[\s-]*\d){6})",
-        str(row.get("nub") or "").strip(), re.IGNORECASE,
-    )
-    result["nub"] = re.sub(r"\D", "", match.group(1)) if match else ""
+    result["nub"] = normalized_nub(row.get("nub"))
     return result
 
 

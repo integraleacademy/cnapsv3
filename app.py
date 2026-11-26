@@ -27,6 +27,7 @@ from PIL import Image, UnidentifiedImageError
 from document_analysis import (register_document_analysis, submitted_analysis, admin_analysis,
                                record_identity_group_alerts, analyze_document_bytes, analysis_failure, KINDS)
 from email_history import init_email_history, archive_sent_email, register_email_history, email_preview
+from cnaps_tracking_api import normalized_nub, register_cnaps_tracking_api
 
 
 
@@ -255,6 +256,15 @@ def init_db():
     os.makedirs(UPLOAD_DIR, exist_ok=True)
 
     with sqlite3.connect(DB_NAME) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        dossier_columns = {row[1] for row in conn.execute("PRAGMA table_info(dossiers)")}
+        if dossier_columns and "nub" not in dossier_columns:
+            conn.execute("""ALTER TABLE dossiers ADD COLUMN nub TEXT NOT NULL DEFAULT ''
+                            CHECK (nub = '' OR (length(nub) = 7 AND nub NOT GLOB '*[^0-9]*'))""")
+            if "commentaire" in dossier_columns:
+                conn.create_function("normalized_nub", 1, normalized_nub)
+                conn.execute("UPDATE dossiers SET nub = normalized_nub(commentaire) WHERE commentaire IS NOT NULL")
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS statut_cnaps_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -499,12 +509,13 @@ def _load_a_traiter_dataset(conn):
     """Source de vérité partagée avec /a-traiter."""
     conn.row_factory = sqlite3.Row
     telephone_expr = _request_phone_select_expr(conn)
+    nub_expr = "d.nub" if _table_has_column(conn, "dossiers", "nub") else "d.commentaire"
     rows = conn.execute(
         f"""
         SELECT
             pr.*,
             d.statut_cnaps,
-            d.commentaire AS nub,
+            {nub_expr} AS nub,
             {telephone_expr} AS telephone,
             COALESCE(doc_stats.total_docs, 0) AS total_docs,
             COALESCE(doc_stats.conformes, 0) AS conformes,
@@ -538,6 +549,7 @@ def _load_a_traiter_dataset(conn):
     dataset = []
     for row in rows:
         item = dict(row)
+        item["nub"] = normalized_nub(item.get("nub"))
         missing_doc_types = []
         raw_missing_doc_types = (item.get("missing_doc_types") or "").strip()
         if raw_missing_doc_types:
@@ -801,16 +813,16 @@ def update_commentaire(id):
 @app.route("/nub/<int:id>", methods=["POST"])
 @login_required
 def update_nub(id):
-    # Le NUB est stocké dans l’ancien champ commentaire pour conserver la compatibilité
-    # avec la base existante et les exports historiques.
-    if request.is_json:
-        data = request.get_json(silent=True) or {}
-        nub = data.get("nub", "")
-    else:
-        nub = request.form.get("nub", "")
-
+    data = request.get_json(silent=True) if request.is_json else request.form
+    if not hasattr(data, "get") or not isinstance(data.get("nub"), str):
+        return jsonify(error="Numéro manquant."), 400
+    raw = data["nub"].strip()
+    nub = normalized_nub(raw)
+    if raw and not nub:
+        return jsonify(error="Le NUB doit comporter 7 chiffres."), 400
     with sqlite3.connect(DB_NAME) as conn:
-        conn.execute("UPDATE dossiers SET commentaire = ? WHERE id = ?", (nub, id))
+        if not conn.execute("UPDATE dossiers SET nub = ? WHERE id = ?", (nub, id)).rowcount:
+            return jsonify(error="Dossier introuvable."), 404
 
     if request.is_json:
         return ("", 204)
@@ -1084,7 +1096,7 @@ def export_csv():
     si = StringIO()
     writer = csv.writer(si)
     with sqlite3.connect(DB_NAME) as conn:
-        cur = conn.execute("SELECT id, nom, prenom, formation, session, lien, statut, commentaire, statut_cnaps FROM dossiers")
+        cur = conn.execute("SELECT id, nom, prenom, formation, session, lien, statut, commentaire, statut_cnaps, nub FROM dossiers")
         writer.writerow([col[0] for col in cur.description])
         writer.writerows(cur.fetchall())
     output = make_response(si.getvalue())
@@ -1104,8 +1116,8 @@ def import_csv():
                 conn.execute("DELETE FROM dossiers")  # On remplace tout
                 for row in reader:
                     conn.execute("""
-                        INSERT INTO dossiers (id, nom, prenom, formation, session, lien, statut, commentaire, statut_cnaps)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO dossiers (id, nom, prenom, formation, session, lien, statut, commentaire, statut_cnaps, nub)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
                         row.get("id"),
                         row.get("nom"),
@@ -1116,6 +1128,7 @@ def import_csv():
                         row.get("statut"),
                         row.get("commentaire"),
                         row.get("statut_cnaps"),
+                        normalized_nub(row.get("nub", row.get("commentaire"))),
                     ))
         return redirect("/")
     return '''
@@ -2547,8 +2560,6 @@ def public_form():
 
     return render_template("public_form_success.html", prenom=prenom)
 
-
-from cnaps_tracking_api import register_cnaps_tracking_api
 
 register_cnaps_tracking_api(
     app,

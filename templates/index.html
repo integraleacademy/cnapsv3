@@ -448,6 +448,7 @@ table a:hover {
             <th>Lien suivi CNAPS</th>
             <th>Statut dossier</th>
             <th>Statut CNAPS</th>
+            <th>NUB</th>
             <th>Commentaires</th>
             <th>Actions</th>
 </tr></thead>
@@ -516,6 +517,11 @@ table a:hover {
 </td>
 
 
+                <td>
+                    <input class="nub-input" data-id="{{ dossier['id'] }}" value="{{ dossier['nub'] or '' }}"
+                           aria-label="NUB" inputmode="numeric" pattern="[0-9]{7}" size="8" placeholder="NUB">
+                    <small data-nub-status aria-live="polite"></small>
+                </td>
                 <td>
                     <textarea class="commentaire-input"
           data-id="{{ dossier[0] }}"
@@ -790,5 +796,6 @@ function showCheck() {
 
 
 
+<script src="{{ url_for('static', filename='dossier-nub.js') }}"></script>
 </body>
 </html>

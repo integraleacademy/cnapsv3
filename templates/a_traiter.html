@@ -552,10 +552,9 @@
           </form>
         </td>
         <td>
-          <form>
-            <input type="text" class="nub-input" data-id="{{ r.dossier_id }}" value="{{ r.nub or '' }}" placeholder="NUB">
-            <div class="save-hint">Sauvegarde automatique</div>
-          </form>
+          <input type="text" class="nub-input" data-id="{{ r.dossier_id }}" value="{{ r.nub or '' }}"
+                 aria-label="NUB" inputmode="numeric" pattern="[0-9]{7}" placeholder="NUB">
+          <div class="save-hint" data-nub-status aria-live="polite">Sauvegarde automatique</div>
           <form action="/a-traiter/{{ r.id }}/delete" method="post" onsubmit="return confirm('Supprimer ?')">
             <button class="btn danger" type="submit">Supprimer</button>
           </form>
@@ -899,27 +898,6 @@ filterableRecapCards.forEach(card => {
   });
 });
 
-document.querySelectorAll('.nub-input[data-id]').forEach(input => {
-  let timeoutId;
-  const save = () => {
-    const cid = input.dataset.id;
-    if (!cid) return;
-    fetch(`/nub/${cid}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nub: input.value })
-    });
-  };
-
-  input.addEventListener('input', () => {
-    clearTimeout(timeoutId);
-    timeoutId = setTimeout(save, 350);
-  });
-
-  input.addEventListener('blur', save);
-});
-
-
 document.querySelectorAll('.identity-input[data-request-id][data-identity-field]').forEach(input => {
   let timeoutId;
   let lastSaved = (input.value || '').trim();
@@ -1145,5 +1123,6 @@ document.querySelectorAll('.dracar-link').forEach(link => {
   });
 });
 </script>
+<script src="{{ url_for('static', filename='dossier-nub.js') }}"></script>
 </body>
 </html>
