@@ -27,7 +27,7 @@ from PIL import Image, UnidentifiedImageError
 from document_analysis import (register_document_analysis, submitted_analysis, admin_analysis,
                                record_identity_group_alerts, analyze_document_bytes, analysis_failure, KINDS)
 from email_history import init_email_history, archive_sent_email, register_email_history, email_preview
-from cnaps_tracking_api import normalized_nub, register_cnaps_tracking_api
+from cnaps_tracking_api import missing_document_types, normalized_nub, register_cnaps_tracking_api
 
 
 
@@ -422,6 +422,16 @@ def _record_statut_cnaps_history(conn, dossier_id, nouveau_statut):
     )
 
 
+def _change_statut_cnaps(conn, dossier_id, status):
+    changed = conn.execute(
+        "UPDATE dossiers SET statut_cnaps = ? WHERE id = ? AND COALESCE(statut_cnaps, '') != ?",
+        (status, dossier_id, status),
+    )
+    if changed.rowcount:
+        _record_statut_cnaps_history(conn, dossier_id, status)
+    return bool(changed.rowcount)
+
+
 def _get_statuts_dates(conn, dossier_id):
     """Retourne pour un dossier la dernière date connue pour chaque statut CNAPS."""
     rows = conn.execute(
@@ -550,16 +560,8 @@ def _load_a_traiter_dataset(conn):
     for row in rows:
         item = dict(row)
         item["nub"] = normalized_nub(item.get("nub"))
-        missing_doc_types = []
-        raw_missing_doc_types = (item.get("missing_doc_types") or "").strip()
-        if raw_missing_doc_types:
-            try:
-                parsed_missing_doc_types = json.loads(raw_missing_doc_types)
-                if isinstance(parsed_missing_doc_types, list):
-                    missing_doc_types = [doc_type for doc_type in parsed_missing_doc_types if doc_type in DOC_LABELS]
-            except json.JSONDecodeError:
-                missing_doc_types = []
-
+        missing_doc_types = missing_document_types(item.get("missing_doc_types"), DOC_LABELS)
+        item["missing_doc_count"] = len(missing_doc_types)
         item["missing_docs_pending"] = int(bool(missing_doc_types) and int(item.get("notification_count") or 0) > 0)
         dataset.append(item)
 
@@ -1019,10 +1021,9 @@ def update_statut_cnaps(id):
                 (id,),
             ).fetchone()
             old_statut = dossier["statut_cnaps"] if dossier else ""
-            conn.execute("UPDATE dossiers SET statut_cnaps = ? WHERE id = ?", (nouveau_statut, id))
-            _record_statut_cnaps_history(conn, id, nouveau_statut)
+            changed = _change_statut_cnaps(conn, id, nouveau_statut)
 
-        if dossier and old_statut != "TRANSMIS" and nouveau_statut == "TRANSMIS":
+        if changed and dossier and old_statut != "TRANSMIS" and nouveau_statut == "TRANSMIS":
             email = (dossier["request_email"] or "").strip().lower()
             if email:
                 formation_name = _formation_full_name(dossier["formation"])
@@ -1054,10 +1055,9 @@ def update_statut_cnaps(id):
             (id,),
         ).fetchone()
         old_statut = dossier["statut_cnaps"] if dossier else ""
-        conn.execute("UPDATE dossiers SET statut_cnaps = ? WHERE id = ?", (nouveau_statut, id))
-        _record_statut_cnaps_history(conn, id, nouveau_statut)
+        changed = _change_statut_cnaps(conn, id, nouveau_statut)
 
-    if dossier and old_statut != "TRANSMIS" and nouveau_statut == "TRANSMIS":
+    if changed and dossier and old_statut != "TRANSMIS" and nouveau_statut == "TRANSMIS":
         email = (dossier["request_email"] or "").strip().lower()
         if email:
             formation_name = _formation_full_name(dossier["formation"])
@@ -2566,6 +2566,7 @@ register_cnaps_tracking_api(
     db_path=lambda: DB_NAME,
     token_is_valid=lambda token: _is_valid_cnapsv3_api_token(token),
     dataset_loader=lambda conn: _load_a_traiter_dataset(conn),
+    document_labels=DOC_LABELS,
 )
 
 

@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import date, datetime
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -51,7 +52,39 @@ def tracking_record(row):
     return result
 
 
-def register_cnaps_tracking_api(app, *, db_path, token_is_valid, dataset_loader):
+def missing_document_types(raw, labels):
+    try:
+        values = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(value for value in values if isinstance(value, str) and value in labels))
+
+
+def request_review(conn, row, labels):
+    history = [
+        {"status": status, "date": changed_at[:10]}
+        for status, changed_at in conn.execute(
+            """SELECT statut_cnaps, changed_at FROM statut_cnaps_history
+               WHERE dossier_id = ? ORDER BY changed_at, id""", (row.get("dossier_id"),),
+        ) if status and changed_at
+    ]
+    documents = []
+    for kind, conform, review in conn.execute(
+        """SELECT doc_type, is_conforme, review_status FROM request_documents
+           WHERE request_id = ? AND is_active = 1 ORDER BY doc_type, id""", (row["id"],),
+    ):
+        status = {1: "conforme", 0: "non_conforme"}.get(conform, "pending")
+        if conform == 0 and review == "notified_expected":
+            status = "notified_expected"
+        documents.append({"label": labels.get(kind, "Autre pièce"), "status": status})
+    documents.extend({"label": labels[kind], "status": "missing"}
+                     for kind in missing_document_types(row.get("missing_doc_types"), labels))
+    return {"status_history": history, "documents": documents}
+
+
+def register_cnaps_tracking_api(app, *, db_path, token_is_valid, dataset_loader, document_labels=None):
     """Reuse the tracking source through a read-only SQLite connection.
 
     Both identity fields are mandatory. Ambiguous matches remain separate so the
@@ -80,11 +113,31 @@ def register_cnaps_tracking_api(app, *, db_path, token_is_valid, dataset_loader)
             uri = Path(db_path()).resolve().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
                 conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
                 rows = dataset_loader(conn)
-                matches = [
-                    tracking_record(row) for row in rows
-                    if (normalized_name(row.get("nom")), normalized_name(row.get("prenom"))) == expected
-                ]
+                same_last = [row for row in rows if normalized_name(row.get("nom")) == expected[0]]
+                selected = [row for row in same_last if normalized_name(row.get("prenom")) == expected[1]]
+                include_review = request.args.get("include") == "review"
+                if include_review and not selected:
+                    # Older CRM contacts sometimes only contain the first given name.
+                    def given_names(value):
+                        words = re.findall(r"[^\W_]+", str(value or ""), re.UNICODE)
+                        return tuple(normalized_name(word) for word in words)
+
+                    first = given_names(first_name)
+                    for row in same_last:
+                        stored = given_names(row.get("prenom"))
+                        common = min(len(first), len(stored))
+                        if common and first[:common] == stored[:common]:
+                            selected.append(row)
+                    if not selected and len(same_last) == 1 and not same_last[0].get("prenom"):
+                        selected = same_last
+                matches = []
+                for row in selected:
+                    record = tracking_record(row)
+                    if include_review:
+                        record["review"] = request_review(conn, row, document_labels or {})
+                    matches.append(record)
         except (OSError, sqlite3.Error, ValueError, TypeError):
             # Do not log the query, applicant identity, credentials or database rows.
             app.logger.warning("Read-only CNAPS tracking unavailable")

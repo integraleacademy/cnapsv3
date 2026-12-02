@@ -453,7 +453,16 @@
           {% endif %}
         </td>
         <td>
-          <a class="btn {% if has_missing_docs_pending %}danger{% elif has_pending_docs %}warning-pending{% elif all_docs_conformes %}success{% elif has_non_conformes %}danger{% endif %}" href="/a-traiter/{{ r.id }}/documents">{% if all_docs_conformes and not has_missing_docs_pending %}✅ {% endif %}Gérer les documents</a>
+          <a class="btn {% if r.missing_doc_count or has_non_conformes %}danger{% elif has_pending_docs %}warning-pending{% elif all_docs_conformes %}success{% endif %}" href="/a-traiter/{{ r.id }}/documents">{% if all_docs_conformes and not r.missing_doc_count %}✅ {% endif %}Gérer les documents</a>
+          <div class="save-hint">
+            {% if r.total_docs %}
+              <strong>{% if all_docs_conformes and not r.missing_doc_count %}Toutes les pièces reçues sont conformes{% else %}{{ r.conformes }} / {{ r.total_docs }} pièces reçues conformes{% endif %}</strong>
+              {% if r.non_conformes %}<div>{{ r.non_conformes }} non conforme{{ 's' if r.non_conformes > 1 }}</div>{% endif %}
+              {% if r.notified_expected %}<div>{{ r.notified_expected }} en attente de remplacement</div>{% endif %}
+              {% if r.en_attente %}<div>{{ r.en_attente }} à vérifier</div>{% endif %}
+            {% else %}Aucune pièce reçue{% endif %}
+            {% if r.missing_doc_count %}<div>{{ r.missing_doc_count }} pièce{{ 's' if r.missing_doc_count > 1 }} manquante{{ 's' if r.missing_doc_count > 1 }}</div>{% endif %}
+          </div>
           {% if has_missing_docs_pending %}
             <div class="save-hint" style="color:#dc2626;font-weight:700;">Nouveaux documents en attente</div>
           {% endif %}
